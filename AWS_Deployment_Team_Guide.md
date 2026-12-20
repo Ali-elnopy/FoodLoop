@@ -26,12 +26,12 @@
 
 ### الموجة 2 (بعد ما الشخص 1 يخلص الـ VPC — ~بعد 15 دقيقة)
 التلاتة دول يشتغلوا **بالتوازي في نفس الوقت**:
-- **الشخص 2 (الجزء الثاني):** يعمل **RDS PostgreSQL** (جوه Private DB Subnets) + **Secrets Manager**.
+- **الشخص 2 (الجزء الثاني):** يعمل **RDS PostgreSQL** (جوه Private DB Subnets) ويجهّز رابط `DATABASE_URL`.
 - **الشخص 4 (الجزء الثاني):** يعمل **ECS Cluster on EC2** (جوه Private App Subnets) + الـ IAM Roles.
 - **الشخص 5 (الجزء الثاني):** يعمل **Target Group + ALB** (جوه Public Subnets) ويبعتهم للشخص 4.
 
 ### الموجة 3 (الربط والتشغيل — بعد جاهزية RDS وLambda وALB)
-- **الشخص 4:** يعمل **Task Definition** (بيحط فيه `Secret ARN` من 2 و`Lambda ARN` من 3) ويشغّل **ECS Service** (على `Target Group` من 5) + يشغّل الـ **Seed** مرة واحدة.
+- **الشخص 4:** يعمل **Task Definition** (بيحط فيه `DATABASE_URL` من 2 و`Lambda ARN` من 3) ويشغّل **ECS Service** (على `Target Group` من 5) + يشغّل الـ **Seed** مرة واحدة.
 - **الشخص 5:** يعمل **CloudFront Distribution** بالـ 3 Origins (`/*`, `/donations/*`, `/api/*`) ويبعت رابط CloudFront للشخص 4 (عشان يحدّث `CORS_ORIGINS` و`CLOUDFRONT_DOMAIN`)، وبعدها يقفل `ALB-SG` على CloudFront.
 
 ### الموجة 4 (الحماية النهائية والاختبار — الشخص 6)
@@ -42,7 +42,7 @@
 | العضو | يقدر يبدأ فورًا (الدقيقة 0) | بيستنى مين عشان يكمل؟ |
 |---|---|---|
 | **الشخص 1** | كل شغله (VPC + Subnets + SGs) | مش بيستنى حد |
-| **الشخص 2** | الـ 3 S3 Buckets + CloudWatch Log Group | RDS وSecrets بيستنوا **الشخص 1** |
+| **الشخص 2** | الـ 3 S3 Buckets + CloudWatch Log Group | RDS PostgreSQL بيستنى **الشخص 1** |
 | **الشخص 3** | يجهز ملف `model.tar.gz` و`lambda_function.py` | بيستنى دقيقتين بس لـ S3 ML Bucket من **الشخص 2**، وبعدها مستقل 100% |
 | **الشخص 4** | Docker Build + ECR Push | ECS Cluster بيستنى **1**؛ تشغيل الـ Service بيستنى **2 و3 و5** |
 | **الشخص 5** | Build Frontend (ويرفعه بعد S3 من 2) | ALB بيستنى **1**؛ CloudFront بيستنى S3 من **2** + ALB من نفسه |
@@ -64,7 +64,7 @@
 | S3 Images Bucket | الشخص 2 | `foodloop-images-____` |
 | S3 ML Models Bucket | الشخص 2 | `foodloop-ml-models-____` |
 | RDS Endpoint | الشخص 2 | `foodloop-db.____.rds.amazonaws.com` |
-| Secrets Manager ARN | الشخص 2 | `arn:aws:secretsmanager:____` |
+| RDS `DATABASE_URL` | الشخص 2 | `postgresql://foodloopadmin:...@foodloop-db...:5432/foodloop?schema=public` |
 | SageMaker Endpoint Name | الشخص 3 | `foodloop-distribution-endpoint` |
 | Lambda Function Name & ARN | الشخص 3 | `foodloop-predict` / `arn:aws:lambda:____` |
 | ECR Repository URI | الشخص 4 | `____.dkr.ecr.us-east-1.amazonaws.com/foodloop-backend` |
@@ -110,7 +110,6 @@
    - **VPC:** `foodloop-vpc`
    - **Inbound rules (مؤقتًا وقت الاختبار):**
      - `HTTP` (port `80`) — Source: `0.0.0.0/0` *(الشخص 5 هيقفله لاحقًا على CloudFront Prefix List فقط بعد ما يجهز CloudFront)*.
-     - `HTTPS` (port `443`) — Source: `0.0.0.0/0` *(لو هتستخدم HTTPS على ALB)*.
    - **Outbound rules:** سيب الافتراضي (`All traffic` → `0.0.0.0/0`).
 
 2. **`ECS-SG`**
@@ -131,9 +130,9 @@
 
 ---
 
-# دور الشخص 2: التخزين وقاعدة البيانات والأسرار (S3 + RDS + Secrets)
-**الخدمات المسؤولة منه:** Amazon S3 (3 Buckets)، Amazon RDS PostgreSQL، AWS Secrets Manager، CloudWatch Log Group.
-**يبدأ بعد:** الشخص 1.
+# دور الشخص 2: التخزين وقاعدة البيانات (S3 + RDS + CloudWatch)
+**الخدمات المسؤولة منه:** Amazon S3 (3 Buckets)، Amazon RDS PostgreSQL، CloudWatch Log Group.
+**يبدأ بعد:** يبدأ فورًا في S3 وCloudWatch، ويستنى الشخص 1 في RDS.
 
 ### الخطوات التفصيلية في AWS Console:
 
@@ -173,22 +172,19 @@
      - **Initial database name:** `foodloop` *(مهم جدًا تكتبها عشان ما تحتاجش تعمل `CREATE DATABASE` يدويًا!)*.
    - اضغط **Create database** واستنى ~5 دقائق لحد ما الحالة تبقى `Available`، ثم انسخ الـ **Endpoint** (شكله: `foodloop-db.xxxx.us-east-1.rds.amazonaws.com`).
 
-#### الخطوة 2.3: حفظ الأسرار في AWS Secrets Manager
-1. افتح خدمة **Secrets Manager** → اضغط **Store a new secret**:
-   - **Secret type:** `Other type of secret`
-   - أضف الـ Key/Value pairs دول:
-     - Key: `DATABASE_URL` | Value: `postgresql://foodloopadmin:FoodLoopDb2026Pass@<RDS_ENDPOINT>:5432/foodloop?schema=public&sslmode=require` *(لو ظهرت مشكلة SSL مع Prisma لاحقًا جرب بدون `&sslmode=require` أو مع `?schema=public&sslmode=no-verify`)*.
-     - Key: `JWT_SECRET` | Value: أي سلسلة عشوائية طويلة (مثلاً 40 حرف ورقم).
-   - **Secret name:** `foodloop/backend/secrets`
-   - اضغط **Next** → **Next** → **Store**.
-   - افتح الـ Secret بعد الإنشاء وانسخ الـ **Secret ARN**.
+#### الخطوة 2.3: تجهيز رابط الداتابيز (`DATABASE_URL`) للـ Backend
+بمجرد ما الـ RDS يبقى `Available` وتنسخ الـ `<RDS_ENDPOINT>`، جهّز الرابط ده عشان تبعته للشخص 4 يحطه في متغيرات بيئة الـ ECS Task Definition:
+```text
+postgresql://foodloopadmin:FoodLoopDb2026Pass@<RDS_ENDPOINT>:5432/foodloop?schema=public&sslmode=no-verify
+```
+*(استبدل `<RDS_ENDPOINT>` بالـ Endpoint الفعلي، وتأكد من نفس اليوزر والباسورد اللي كتبتهم في الخطوة 2.2)*.
 
 #### الخطوة 2.4: إنشاء CloudWatch Log Group للـ Backend
 1. افتح خدمة **CloudWatch** → من القائمة الشمال **Logs → Log groups** → **Create log group**:
    - **Log group name:** `/ecs/foodloop-backend`
    - **Retention setting:** `7 days` (لتقليل التكلفة).
 
-✅ **مخرجات الشخص 2:** ابعت للفريق: أسماء الـ 3 S3 Buckets، الـ `RDS Endpoint`، الـ `Secret ARN`، واسم الـ Log Group (`/ecs/foodloop-backend`).
+✅ **مخرجات الشخص 2:** ابعت للفريق: أسماء الـ 3 S3 Buckets، الـ `RDS Endpoint`، رابط `DATABASE_URL`، واسم الـ Log Group (`/ecs/foodloop-backend`).
 
 ---
 
@@ -336,22 +332,9 @@ docker push "${ECR_URI}:latest"
 #### الخطوة 4.2: إنشاء الـ 2 IAM Roles للـ ECS
 افتح خدمة **IAM → Roles → Create role**:
 
-1. **Role 1: `foodloop-ecs-execution-role`** (اللي بيشتغل بيه ECS نفسه لسحب الصورة والأسرار)
+1. **Role 1: `foodloop-ecs-execution-role`** (اللي بيشتغل بيه ECS نفسه لسحب الصورة من ECR وإرسال الـ Logs لـ CloudWatch)
    - **Trusted entity:** AWS service → **Elastic Container Service** → **Elastic Container Service Task**.
-   - **Permissions:** أضف الـ Managed Policy: `AmazonECSTaskExecutionRolePolicy`.
-   - بعد الإنشاء، افتح الـ Role → **Add permissions → Create inline policy → JSON** عشان يقدر يقرأ من Secrets Manager:
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": ["secretsmanager:GetSecretValue"],
-      "Resource": "<ضع_هنا_SECRET_ARN_من_الشخص_2>"
-    }
-  ]
-}
-```
+   - **Permissions:** أضف الـ Managed Policy: **`AmazonECSTaskExecutionRolePolicy`** فقط واضغط **Create role**.
 
 2. **Role 2: `foodloop-ecs-task-role`** (اللي كود Node.js بيستخدمه لرفع الصور واستدعاء Lambda)
    - **Trusted entity:** AWS service → **Elastic Container Service** → **Elastic Container Service Task**.
@@ -404,15 +387,14 @@ docker push "${ECR_URI}:latest"
   - **Environment variables:**
     - `PORT` = `3000`
     - `AWS_REGION` = `us-east-1`
+    - `DATABASE_URL` = `<ضع_هنا_DATABASE_URL_من_الشخص_2>`
+    - `JWT_SECRET` = `(اكتب سلسلة عشوائية طويلة مثلاً 40 حرف ورقم)`
     - `S3_BUCKET` = `<اسم_BUCKET_الصور_من_الشخص_2>`
     - `PREDICTION_LAMBDA_NAME` = `foodloop-predict`
     - `TRUST_PROXY` = `2`
     - `CORS_ORIGINS` = `https://<CLOUDFRONT_DOMAIN>` *(يتحدث بعد ما الشخص 5 يعمل CloudFront)*
     - `CLOUDFRONT_DOMAIN` = `<CLOUDFRONT_DOMAIN>` *(بعد ما الشخص 5 يعمل CloudFront)*
     - `SEED_PASSWORD` = `ChangeMe123!`
-  - **Secrets (ValueFrom = ARN):** *(مهم جدًا!)*
-    - `DATABASE_URL` → ValueFrom: `<SECRET_ARN>:DATABASE_URL::`
-    - `JWT_SECRET` → ValueFrom: `<SECRET_ARN>:JWT_SECRET::`
   - **Logging:** علّم على **Use log collection** → `awslogs` → `awslogs-group`: `/ecs/foodloop-backend`.
 - اضغط **Create**.
 
@@ -498,7 +480,7 @@ aws s3 sync .\dist s3://<اسم_BUCKET_الفرونت_من_الشخص_2> --delet
 4. **إضافة Origin 3 (الـ Backend API — ALB):**
    - تاب **Origins → Create origin**:
      - **Origin domain:** `<ALB_DNS>`
-     - **Protocol:** `HTTP only` (port `80`) *(أو `HTTPS only` لو عندكم شهادة ACM على الدومين)*.
+     - **Protocol:** **`HTTP only` (port `80`)** *(ملاحظة: اتصال المستخدم بـ CloudFront هيفضل `HTTPS` آمن بشهادة CloudFront المجانية، وCloudFront بيكلم الـ ALB على بورت 80 مع الحماية بـ `ALB-SG` + `X-Origin-Verify`)*.
      - **Add custom header:**
        - Header name: `X-Origin-Verify`
        - Value: `(اكتب كلمة سر قوية طويلة مثلاً FoodLoopSecretOrigin2026!)`
@@ -603,9 +585,9 @@ curl.exe -i "https://<CLOUDFRONT_DOMAIN>/api/donations?id=1%20OR%201=1"
 4. **إزاي S3 مقفول (Private) ومع ذلك الموقع والصور بتفتح؟**
    باستخدام **CloudFront Origin Access Control (OAC)** مع Bucket Policy تسمح لـ CloudFront فقط بالقراءة، وصور التبرعات الخاصة محمية بـ CloudFront Signed URLs، ورفع الصور من الـ Backend بيمشي خاص ومجاني عبر **S3 Gateway VPC Endpoint**.
 5. **ليه الـ ECS والـ RDS في Private Subnets؟ وإزاي ECS بينزل الصور من ECR ويكلم Lambda؟**
-   عزل الـ App والـ DB عن الإنترنت المباشر (Least Privilege). الـ ECS بيخرج لـ ECR وLambda وSecrets Manager وCloudWatch عبر الـ **NAT Gateway** الموجود في الـ Public Subnet، وبيوصل لـ S3 عبر **S3 Gateway VPC Endpoint**.
+   عزل الـ App والـ DB عن الإنترنت المباشر (Least Privilege). الـ ECS بيخرج لـ ECR وLambda وCloudWatch عبر الـ **NAT Gateway** الموجود في الـ Public Subnet، وبيوصل لـ S3 عبر **S3 Gateway VPC Endpoint**.
 6. **إيه الفرق بين `ECS Task Execution Role` و `ECS Task Role`؟**
-   - `Task Execution Role`: يستخدمه AWS ECS نفسه عشان يسحب Docker image من ECR، ويجيب الأسرار من Secrets Manager، ويبعت Logs لـ CloudWatch.
+   - `Task Execution Role`: يستخدمه AWS ECS نفسه عشان يسحب Docker image من ECR ويبعت Logs لـ CloudWatch.
    - `Task Role`: يستخدمه كود Node.js جوه الكونتينر عشان يرفع/يقرأ من S3 وينادي Lambda.
 7. **إيه فايدة موديل الـ ML بالظبط في FoodLoop؟**
    موديل `RandomForestRegressor` بياخد 8 خصائص للتبرع (الكمية، الأيام المتبقية، عمر الصلاحية، نسبة الطزاجة، القيمة، التصنيف، نوع التخزين، نوع المتبرع) ويتوقع **نسبة التوزيع قبل انتهاء الصلاحية (`0–100%`)**؛ لو أقل من `20%` بيدّيه شارة **`Urgent`** لمساعدة الفريق والجمعيات في ترتيب الأولويات (ولا يُستخدم أبدًا لتحديد سلامة الطعام).
