@@ -1,0 +1,13 @@
+# Archives / backups (exceed GitHub 100MB limit)
+*.zip
+*.rar
+
+# Dependencies & virtual environments
+node_modules/
+.venv/
+__pycache__/
+
+# Local environment secrets & runtime artifacts
+.env
+backend/uploads/
+frontend/dist/

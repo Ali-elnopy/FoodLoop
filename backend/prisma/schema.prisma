@@ -1,0 +1,105 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  FOOD_PROVIDER
+  CHARITY
+  ADMIN
+}
+
+enum DonationStatus {
+  AVAILABLE
+  RESERVED
+  COLLECTED
+  EXPIRED
+  CANCELLED
+}
+
+enum RequestStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  COMPLETED
+  CANCELLED
+}
+
+model User {
+  id           Int      @id @default(autoincrement())
+  fullName     String   @map("full_name") @db.VarChar(150)
+  email        String   @unique @db.VarChar(255)
+  passwordHash String   @map("password_hash") @db.VarChar(255)
+  role         Role
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  donations        Donation[]
+  requests         Request[]  @relation("CharityRequests")
+  reviewedRequests Request[]  @relation("ReviewedRequests")
+
+  @@map("users")
+}
+
+model Donation {
+  id                Int            @id @default(autoincrement())
+  providerId        Int            @map("provider_id")
+  foodType          String         @map("food_type") @db.VarChar(100)
+  quantity          Decimal        @db.Decimal(10, 2)
+  quantityUnit      String         @map("quantity_unit") @db.VarChar(30)
+  expirationDate    DateTime       @map("expiration_date")
+  itemCategory      String         @default("produce") @map("item_category") @db.VarChar(30)
+  itemStorage       String         @default("ambient") @map("item_storage") @db.VarChar(30)
+  itemShelfLifeDays Int            @default(7) @map("item_shelf_life_days")
+  itemValuePerUnit  Decimal        @default(2.50) @map("item_value_per_unit") @db.Decimal(10, 2)
+  donorType         String         @default("grocery_partner") @map("donor_type") @db.VarChar(30)
+  imageKey          String?        @map("image_key") @db.VarChar(500)
+  status            DonationStatus @default(AVAILABLE)
+  createdAt         DateTime       @default(now()) @map("created_at")
+  updatedAt         DateTime       @updatedAt @map("updated_at")
+
+  provider    User               @relation(fields: [providerId], references: [id])
+  requests    Request[]
+  predictions PredictionResult[]
+
+  @@index([status, expirationDate])
+  @@index([providerId])
+  @@map("donations")
+}
+
+model Request {
+  id          Int           @id @default(autoincrement())
+  donationId  Int           @map("donation_id")
+  charityId   Int           @map("charity_id")
+  reviewedBy  Int?          @map("reviewed_by")
+  status      RequestStatus @default(PENDING)
+  requestedAt DateTime      @default(now()) @map("requested_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  donation Donation @relation(fields: [donationId], references: [id])
+  charity  User     @relation("CharityRequests", fields: [charityId], references: [id])
+  reviewer User?    @relation("ReviewedRequests", fields: [reviewedBy], references: [id])
+
+  @@index([donationId, status])
+  @@index([charityId])
+  @@map("requests")
+}
+
+model PredictionResult {
+  id               Int      @id @default(autoincrement())
+  donationId       Int      @map("donation_id")
+  predictionType   String   @map("prediction_type") @db.VarChar(100)
+  predictionScore  Decimal? @map("prediction_score") @db.Decimal(6, 5)
+  predictionOutput Json     @map("prediction_output")
+  modelVersion     String?  @map("model_version") @db.VarChar(100)
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  donation Donation @relation(fields: [donationId], references: [id])
+
+  @@index([donationId])
+  @@map("prediction_results")
+}
